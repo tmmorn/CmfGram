@@ -2,6 +2,7 @@
 
 # CmfGram
 Поддержка автора [тут](https://www.donationalerts.com/r/tmmorn)
+
 Читайте выбранные чаты exteraGram на CMF Watch 3 Pro, отвечайте голосом или текстом и ставьте реакции прямо на часах.
 
 **0.3.8 · Предварительная версия · Android 12+ · ARM64 · FMC**
