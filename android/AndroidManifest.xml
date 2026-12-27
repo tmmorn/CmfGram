@@ -1,0 +1,19 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ru.wristgram.bridge" android:versionCode="16" android:versionName="0.3.8">
+ <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="35"/>
+ <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+ <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation"/>
+ <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+ <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
+ <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+ <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+ <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+ <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+ <queries><package android:name="com.exteragram.messenger"/><package android:name="com.exteragram.messenger.FOSS"/></queries>
+ <application android:label="CmfGram" android:icon="@mipmap/launcher" android:roundIcon="@mipmap/launcher" android:allowBackup="false" android:extractNativeLibs="true" android:theme="@style/WristMono" android:supportsRtl="true">
+  <activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
+  <service android:name=".BridgeService" android:exported="false" android:foregroundServiceType="connectedDevice|microphone"/>
+  <provider android:name=".ChatProvider" android:authorities="ru.wristgram.bridge.chats" android:exported="true"/>
+  <service android:name=".TelegramNotifications" android:label="CmfGram — exteraGram" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" android:exported="true"><intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter></service>
+  <receiver android:name=".GramWidget" android:label="CmfGram" android:exported="false"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/gram_widget"/></receiver>
+ </application>
+</manifest>

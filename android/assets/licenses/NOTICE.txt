@@ -1,0 +1,11 @@
+CmfGram 0.3.8 • GigaAM v3 (MIT), sherpa-onnx 2.0.4 (Apache 2.0), ONNX Runtime (MIT), Kotlin stdlib 2.2.21 (Apache 2.0).
+https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models
+CMF Watch SDK and Android wire protocol adapted from FMC Companion. MIT licenses attached.
+https://github.com/fmctools/cmf-watch-sdk
+https://github.com/fmctools/companion
+RustCrypto aes-gcm 0.10.3, sha2 0.10.9, and supporting crates. See Cargo.lock for pinned versions.
+https://github.com/RustCrypto
+This is an independent project. Neither exteraGram nor Telegram source code is bundled.
+Vosk Android 0.3.75 and vosk-model-small-ru-0.22, Alpha Cephei, Apache 2.0.
+https://alphacephei.com/vosk/models
+Java Native Access 5.18.1, under Apache 2.0. https://github.com/java-native-access/jna

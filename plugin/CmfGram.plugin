@@ -1,0 +1,283 @@
+"""CmfGram. Only explicit chat selections, no hooks, no extra network endpoints."""
+import json
+import hashlib
+import time
+from base_plugin import BasePlugin, MenuItemData, MenuItemType
+from client_utils import (get_user_config, get_messages_controller, get_selected_account,
+                          send_request, send_text, run_on_queue, PLUGINS_QUEUE)
+from android_utils import run_on_ui_thread
+from ui.bulletin import BulletinHelper
+from java.lang import Long
+from android.os import Bundle
+from android.net import Uri
+from org.telegram.messenger import ApplicationLoader, SharedConfig
+from org.telegram.tgnet import TLRPC
+
+__id__ = "wristgram"
+__name__ = "CmfGram"
+__author__ = "CmfGram"
+__version__ = "0.3.8"
+__description__ = "Выбранные чаты на CMF. Пункт CmfGram в меню диалога добавляет или убирает его с часов."
+__icon__ = "exteraPlugins/1"
+__app_version__ = ">=12.5.1"
+__sdk_version__ = ">=1.4.5.0"
+
+BRIDGE = "ru.wristgram.bridge"
+CERT = "f99113cd1c5d9a2a60f8c9d92d2fa065183da9916e14d7d1978088e9160db38f"
+AUTH = BRIDGE + ".chats"
+
+def locked():
+    return bool(SharedConfig.appLocked or SharedConfig.isWaitingForPasscodeEnter)
+
+def label(user):
+    return " ".join(str(s) for s in (user.first_name, user.last_name) if s).strip() or "Контакт"
+
+def clean(value):
+    return " ".join(str(value or "").split())
+
+class CmfGramPlugin(BasePlugin):
+    def on_plugin_load(self):
+        self.faces = {}
+        self.live = True
+        self.ctx = ApplicationLoader.applicationContext
+        self.uri = Uri.parse("content://" + AUTH)
+        self.chosen = json.loads(self.get_setting("chats_v2", "[]"))
+        self.menu = self.add_menu_item(MenuItemData(
+            menu_type=MenuItemType.CHAT_ACTION_MENU, text="CmfGram · добавить / убрать",
+            icon="msg_devices", on_click=self.toggle))
+        run_on_queue(self.poll, PLUGINS_QUEUE, 200)
+
+    def on_plugin_unload(self):
+        self.live = False
+        if self.menu:
+            self.remove_menu_item(self.menu)
+
+    def toggle(self, context):
+        try:
+            if locked():
+                return
+            fragment = context.get("fragment")
+            acc = int(fragment.getCurrentAccount() if fragment else get_selected_account())
+            did = int(context.get("dialog_id") or fragment.getDialogId())
+            if not did or abs(did) >= (1 << 40):
+                raise ValueError()
+            uid = int(get_user_config(acc).getClientUserId())
+            key = f"{acc}:{uid}:{did}"
+            chosen = [p for p in self.chosen if p["id"] != key]
+            if len(chosen) == len(self.chosen):
+                if len(chosen) >= 6:
+                    BulletinHelper.show_error("Уже выбрано 6 чатов. Убери один из них.")
+                    return
+                ctrl = get_messages_controller(acc)
+                if did > 0:
+                    u = ctrl.getUser(Long.valueOf(did))
+                    name = "Избранное" if did == uid else label(u)
+                else:
+                    chat = ctrl.getChat(Long.valueOf(-did))
+                    if getattr(chat, "forum", False) or getattr(chat, "noforwards", False):
+                        BulletinHelper.show_error("Форумы и защищённые чаты не поддерживаются")
+                        return
+                    name = str(chat.title)
+                chosen.append({"id":key, "title":clean(name)[:80]})
+                msg = "Чат добавлен на часы"
+            else:
+                msg = "Чат убран с часов"
+            self.set_setting("chats_v2", json.dumps(chosen, ensure_ascii=False))
+            self.faces.pop(key,None)
+            self.chosen = chosen
+            BulletinHelper.show_success(msg)
+            run_on_queue(lambda: self.poll(False))
+        except Exception:
+            BulletinHelper.show_error("Не удалось выбрать чат. Проверь версию SDK и тип диалога.")
+
+    def verified(self):
+        pm = self.ctx.getPackageManager()
+        provider = pm.resolveContentProvider(AUTH, 0)
+        if not provider or str(provider.packageName) != BRIDGE:
+            return False
+        info = pm.getPackageInfo(BRIDGE, 0x08000000)
+        signatures = info.signingInfo.getApkContentsSigners()
+        return (len(signatures) == 1 and
+                hashlib.sha256(bytes(int(v)&255 for v in signatures[0].toByteArray())).hexdigest() == CERT)
+
+    def valid(self, key):
+        if not self.live or locked() or not any(p["id"] == key for p in self.chosen):
+            return False
+        acc, uid, did = map(int, key.split(":"))
+        return uid > 0 and int(get_user_config(acc).getClientUserId()) == uid
+
+    def result(self, token, ok, lines=None):
+        if not self.live:
+            return
+        try:
+            output = Bundle()
+            output.putBoolean("ok", bool(ok))
+            if lines:
+                output.putString("messages", json.dumps(lines, ensure_ascii=False))
+            if self.verified():
+                self.ctx.getContentResolver().call(self.uri, "result", token, output)
+        except Exception:
+            pass
+
+    def avatar(self, key, ctrl, acc, did):
+        # Only use the small image already available to this signed-in account.
+        try:
+            from android.graphics import Bitmap, BitmapFactory
+            from org.telegram.messenger import ImageLoader, FileLoader
+            peer = ctrl.getUser(Long.valueOf(did)) if did > 0 else ctrl.getChat(Long.valueOf(-did))
+            photo = peer.photo
+            stamp = int(photo.photo_id)
+            if not stamp:
+                return ""
+            previous = self.faces.get(key)
+            if previous and previous[0] == stamp and time.monotonic() < previous[1]:
+                return previous[2]
+            bitmap = None
+            try:
+                file = FileLoader.getInstance(acc).getPathToAttach(photo.photo_small, True)
+                if file and file.isFile() and 0 < file.length() <= 524288:
+                    bitmap = BitmapFactory.decodeFile(str(file.getAbsolutePath()))
+            except Exception:
+                pass
+            if bitmap is None and photo.stripped_thumb is not None:
+                bitmap = ImageLoader.getStrippedPhotoBitmap(photo.stripped_thumb, None)
+            raw = ""
+            if bitmap is not None:
+                tiny = Bitmap.createScaledBitmap(bitmap,16,16,True)
+                raw = "".join("%06x" % (int(tiny.getPixel(x,y)) & 0xffffff) for y in range(16) for x in range(16))
+            self.faces[key] = (stamp,time.monotonic() + 60,raw)
+            return raw
+        except Exception:
+            return ""
+
+    def react(self, token, key, acc, did, message, value):
+        if not self.valid(key) or message <= 0 or value not in ("👍","❤","🔥","😂","👏","👎","remove"):
+            self.result(token,False)
+            return
+        controller = get_messages_controller(acc)
+        req = TLRPC.TL_messages_sendReaction()
+        req.peer = controller.getInputPeer(did)
+        if not req.peer:
+            self.result(token,False)
+            return
+        req.msg_id = message
+        req.flags = 0
+        if value != "remove":
+            icon = TLRPC.TL_reactionEmoji()
+            icon.emoticon = value
+            req.reaction.add(icon)
+            req.flags = 1
+        def callback(resp, error):
+            ok = bool(resp and not error and self.valid(key))
+            if ok:
+                try:
+                    controller.processUpdates(resp,False)
+                except Exception:
+                    pass
+            self.result(token,ok)
+        send_request(req,callback,account=acc)
+
+    def snapshot(self, p):
+        item = {"id":p["id"], "title":p["title"]}
+        try:
+            acc, uid, did = map(int, p["id"].split(":"))
+            ctrl = get_messages_controller(acc)
+            item["face"] = self.avatar(p["id"],ctrl,acc,did)
+            dialog = ctrl.getDialog(did)
+            top = int(dialog.top_message)
+            item.update(top=top, unread=int(dialog.unread_count), incoming=int(dialog.unread_count)>0)
+            items = ctrl.dialogMessage.get(did)
+            for i in range(items.size()):
+                m = items.get(i).messageOwner
+                if int(m.id) != top:
+                    continue
+                if getattr(m,"noforwards",False) or getattr(m,"ttl_period",0):
+                    item["incoming"]=False
+                    break
+                item.update(incoming=not bool(m.out), preview=clean(str(m.message or "[вложение]"))[:60])
+                break
+        except Exception:
+            pass
+        return item
+
+    def history(self, token, key, acc, did, offset=0):
+        req = TLRPC.TL_messages_getHistory()
+        req.peer = get_messages_controller(acc).getInputPeer(did)
+        req.limit = 12
+        req.offset_id = offset
+        if not req.peer:
+            self.result(token, False)
+            return
+        def callback(resp, error):
+            try:
+                if error or not resp or not self.valid(key):
+                    self.result(token, False)
+                    return
+                names = {}
+                for i in range(resp.users.size()):
+                    user = resp.users.get(i)
+                    names[int(user.id)] = label(user)
+                lines = []
+                for i in range(min(12,resp.messages.size())):
+                    m = resp.messages.get(i)
+                    if getattr(m, "noforwards",False) or getattr(m,"ttl_period",0):
+                        continue
+                    sender = "Я" if m.out else "Собеседник"
+                    if not m.out and did < 0:
+                        sender = names.get(int(getattr(m.from_id, "user_id", 0)), "Группа")
+                    t = time.strftime("%H:%M",time.localtime(int(m.date)))
+                    body = str(m.message or "") or "[вложение]"
+                    lines.append(str(int(m.id))+"|"+f"{t} {clean(sender)[:16]} - {body}")
+                self.result(token, True, lines)
+            except Exception:
+                self.result(token, False)
+        send_request(req, callback, account=acc)
+
+    def poll(self, repeat=True):
+        if not self.live:
+            return
+        delay = 4500
+        token = None
+        try:
+            if (not self.chosen and repeat) or not self.verified():
+                return
+            data = Bundle()
+            if locked(): self.faces.clear()
+            data.putBoolean("locked",locked())
+            data.putString("peers",json.dumps([self.snapshot(p) for p in self.chosen if self.valid(p["id"])],
+                                             ensure_ascii=False))
+            job = self.ctx.getContentResolver().call(self.uri, "poll", None, data)
+            if job is None or not job.getBoolean("active",False):
+                return
+            delay = 1000
+            token = job.getString("token")
+            if not token:
+                return
+            key, op = str(job.getString("peer")), str(job.getString("op"))
+            if not self.valid(key):
+                self.result(token, False)
+                return
+            acc, uid, did = map(int,key.split(":"))
+            if op == "read":
+                self.history(token,key,acc,did,int(job.getString("text") or 0))
+            elif op == "react":
+                self.react(token,key,acc,did,int(job.getString("reply") or 0),str(job.getString("text") or ""))
+            elif op == "send":
+                text = str(job.getString("text") or "")
+                if not text.strip() or len(text) > 4000 or not self.valid(key):
+                    self.result(token,False)
+                    return
+                reply = int(job.getString("reply") or 0)
+                if reply > 0:
+                    send_text(did, text, account=acc, replyToMsg=reply)
+                else:
+                    send_text(did, text, account=acc)
+                self.result(token,True)
+            else:
+                self.result(token,False)
+        except Exception:
+            if token:
+                self.result(token,False)
+        finally:
+            if repeat and self.live:
+                run_on_queue(self.poll, PLUGINS_QUEUE, delay)

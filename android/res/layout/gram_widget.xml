@@ -1,0 +1,9 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/gram_root" android:background="@drawable/gram_panel" android:padding="15dp" android:orientation="vertical" android:gravity="center_vertical" android:layout_width="match_parent" android:layout_height="match_parent">
+ <LinearLayout android:orientation="horizontal" android:gravity="center_vertical" android:layout_width="match_parent" android:layout_height="wrap_content">
+  <ImageView android:src="@drawable/icon" android:layout_width="31dp" android:layout_height="31dp"/>
+  <TextView android:text="CMFGRAM" android:layout_marginStart="6dp" android:fontFamily="monospace" android:letterSpacing=".12" android:textSize="15sp" android:textColor="#FFFFFF" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"/>
+  <TextView android:id="@+id/gram_ble" android:text="BLE" android:fontFamily="monospace" android:textSize="12sp" android:textColor="#BDBDBD" android:layout_width="wrap_content" android:layout_height="wrap_content"/>
+ </LinearLayout>
+ <TextView android:id="@+id/gram_chats" android:text="Открыть чаты" android:textSize="17sp" android:textColor="#FFFFFF" android:paddingTop="5dp" android:paddingBottom="5dp" android:layout_width="match_parent" android:layout_height="wrap_content"/>
+ <TextView android:id="@+id/gram_mic" android:text="Диктовка" android:textSize="13sp" android:textColor="#D0D0D0" android:layout_width="match_parent" android:layout_height="wrap_content"/>
+</LinearLayout>
