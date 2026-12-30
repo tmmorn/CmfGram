@@ -15,3 +15,8 @@ export LD_LIBRARY_PATH="$SIM_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 for case in simulate long edit quick past features; do
  python3 "tests/$case.py"
 done
+python3 tests/v4.py
+python3 tests/v5.py
+python3 tests/pair_modes.py
+python3 tests/build23.py
+python3 tests/build25.py

@@ -1,0 +1,56 @@
+"""New messages are only transmitted after the countdown expires."""
+from pathlib import Path
+exec(Path(__file__).with_name("v4.py").read_text().split('for h in (1,3,6,12,24)')[0])
+out=root/'tests'/'v5'
+def review(delay):
+ begin(0)
+ packet(bytes([0x7c,delay,0,1]))
+ tap(288,283);tap(54,225);tap(231,411);tap(221,348)
+def sent():
+ return [x for x in run() if x[0] in (0x20,0x23,0x49)]
+review(3)
+shot("timer")
+tap(230,318)
+cmd.append("wait 5200")
+assert not sent()
+review(5)
+cmd.append("wait 4100")
+assert not sent()
+review(3)
+cmd.append("wait 3200")
+packet(bytes([0x21,4]));shot("acknowledged")
+assert len(sent())==1
+review(0)
+assert len(sent())==1
+review(3)
+packet(b'\x5c');cmd.append("wait 4000")
+assert not sent()
+print("Undo, timeout, immediate send, lock during delay PASS")
+begin(0)
+packet(bytes([0x7c,3,0,0]))
+packet(bytes([17,1])+struct.pack('<I',8)+bytes([4])+b'Alex')
+tap(120,284);packet(bytes([67,1]));tap(215,280)
+packet(bytes([0x7f,1]))
+packet(bytes([0x47,0,1,0,1,0,0,1,0])+b"Hello!")
+shot("recipient")
+tap(210,330);tap(233,315);cmd.append("wait 3500")
+tap(210,330);cmd.append("wait 3500")
+assert sent()==[struct.pack('<BI',0x49,8)]
+print("Quick switched recipient, first send cancelled, explicit confirmation PASS")
+begin(0)
+packet(struct.pack('<BIQHB',88,7,149,2,0)+bytes.fromhex("00f8e0071f00ffff")+bytes([228]*64))
+tap(82,135);shot("avatar");cmd.extend(["c 2","wait 300","shot avatar2"])
+tap(218,405);tap(232,223);page(0,"Play",128);tap(289,244)
+assert bytes([0x6c,7,0,0,0,0,1]) in run()
+assert Image.open(out/'avatar.png').crop((80,80,360,360)).tobytes()!=Image.open(out/'avatar2.png').crop((80,80,360,360)).tobytes()
+print("Avatar zoom, close and separate play action PASS")
+review(10)
+shot('ten')
+cmd.append("wait 7800")
+tap(230,318)
+cmd.append("wait 3000")
+assert not sent()
+review(1)
+cmd.append("wait 1200")
+assert len(sent())==1
+print("Undo at 8 seconds and 1 second timeout PASS")

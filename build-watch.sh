@@ -18,7 +18,7 @@ from pathlib import Path
 from wp2apps import package
 b=Path("watch/wristgram.bin").read_bytes()
 elf=Path("watch/target/thumbv7em-none-eabi/release/wristgram").read_bytes()
-p=package.pack(b,name="CmfGram",version=3008,entry=package.check_elf(b,elf),relocs=package.relocations(elf),abi_minor=package.abi_minor(b,elf))
+p=package.pack(b,name="CmfGram",version=4000000,entry=package.check_elf(b,elf),relocs=package.relocations(elf),abi_minor=package.abi_minor(b,elf))
 package.parse(p)
-Path("dist/CmfGram-0.3.8.template").write_bytes(p)
+Path("dist/CmfGram-4.0.0.template").write_bytes(p)
 PY

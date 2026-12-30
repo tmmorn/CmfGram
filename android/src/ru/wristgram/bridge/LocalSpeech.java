@@ -8,31 +8,27 @@ import java.io.*;
 /** Buffer microphone frames separately from inference. No user audio goes to disk. */
 final class LocalSpeech implements AutoCloseable {
  private static OfflineRecognizer engine;
+ String lang;
+ LocalSpeech(){}
+ LocalSpeech(Context c)throws IOException{int mode=Tiny.choice(c);if(mode<=1){lang=mode==0?"ru":"en";Tiny.load(c);}else load(c);}
  private static final int RATE=16000, FRAME=320;
- private static File modelFile(Context c,String name)throws IOException{
-  File target=new File(c.getFilesDir(),"giga3-"+name);
-  if(!target.isFile()){
-   File temp=new File(target+".partial");
-   try(InputStream in=c.getAssets().open(name);FileOutputStream os=new FileOutputStream(temp)){
-    byte[] buf=new byte[131072];int n;
-    while((n=in.read(buf))!=-1)os.write(buf,0,n);
-    os.getFD().sync();
-   }
-   if(!temp.renameTo(target))throw new IOException("model");
-  }
-  return target;
- }
+ // The bundled sherpa-onnx JNI supports AAssetManager. Avoid keeping a second
+ // permanent copy of the model in filesDir on top of the installed APK.
  static synchronized void load(Context c)throws IOException{
-  if(engine==null)init(modelFile(c,"model.int8.onnx").getAbsolutePath(),modelFile(c,"tokens.txt").getAbsolutePath());
+  if(engine!=null)return;
+  engine=new OfflineRecognizer(c.getAssets(),config("model.int8.onnx","tokens.txt"));
  }
  static synchronized void init(String path,String vocab){
+  engine=new OfflineRecognizer(null,config(path,vocab));
+ }
+ private static OfflineRecognizerConfig config(String path,String vocab){
   OfflineRecognizerConfig cfg=new OfflineRecognizerConfig();
   cfg.setFeatConfig(new FeatureConfig(RATE,64,0f));
   OfflineModelConfig m=new OfflineModelConfig();
   m.setModelType("nemo_ctc");m.setNumThreads(3);m.setDebug(false);m.setProvider("cpu");m.setTokens(vocab);
   OfflineNemoEncDecCtcModelConfig nemo=new OfflineNemoEncDecCtcModelConfig();
   nemo.setModel(path);m.setNemo(nemo);cfg.setModelConfig(m);
-  engine=new OfflineRecognizer(null,cfg);
+  return cfg;
  }
  private static synchronized String decode(float[] data){
   OfflineStream stream=engine.createStream();
@@ -73,7 +69,7 @@ final class LocalSpeech implements AutoCloseable {
    for(int i=0;i<count;i++)data[i+2400]=samples[i]*gain;
    collect(false);
    if(pending.size()>=12)throw new IOException("backlog");
-   pending.add(worker.submit(()->decode(data)));
+   pending.add(worker.submit(()->lang==null?decode(data):Tiny.decode(lang,data)));
   }
   System.arraycopy(samples,count,samples,0,size-count);
   size-=count;quiet=0;active=0;

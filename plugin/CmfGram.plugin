@@ -1,6 +1,7 @@
 """CmfGram. Only explicit chat selections, no hooks, no extra network endpoints."""
 import json
 import hashlib
+import secrets
 import time
 from base_plugin import BasePlugin, MenuItemData, MenuItemType
 from client_utils import (get_user_config, get_messages_controller, get_selected_account,
@@ -16,21 +17,44 @@ from org.telegram.tgnet import TLRPC
 __id__ = "wristgram"
 __name__ = "CmfGram"
 __author__ = "CmfGram"
-__version__ = "0.3.8"
-__description__ = "Выбранные чаты на CMF. Пункт CmfGram в меню диалога добавляет или убирает его с часов."
+__version__ = "4.0.0"
+__description__ = "Сборка 26. Выбери чат через меню CmfGram. Если часы запросят PIN, нажми «Показать PIN» на вкладке «Часы» в CmfGram."
 __icon__ = "exteraPlugins/1"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.5.0"
 
-BRIDGE = "ru.wristgram.bridge"
-CERT = "f99113cd1c5d9a2a60f8c9d92d2fa065183da9916e14d7d1978088e9160db38f"
+BRIDGE = "ru.wristgram.bridge.beta"
+CERT = "09e10291710d04ebebe741d83303a7fa1d8d3902912271d6dd2aa4baf5a3928e"
 AUTH = BRIDGE + ".chats"
+PLUGIN_BUILD = "26"
+NEXT_STEP = {
+    "enable": "Включи плагин в CmfGram → Чаты.",
+    "start": "Нажми «Запустить» в CmfGram → Часы.",
+    "busy": "Дождись завершения операции на часах.",
+    "ble": "Дождись «BLE ГОТОВ» в CmfGram.",
+    "pin": "Часы → Показать PIN. Введи код на часах.",
+    "open": "Открой CmfGram на часах. PIN отключён.",
+    "linked": "Обнови список на часах.",
+}
+
+def lang(ru,en):
+    try:
+        from java.util import Locale
+        return en if str(Locale.getDefault().getLanguage()) == "en" else ru
+    except Exception:
+        return ru
+
+if lang(False,True):
+    NEXT_STEP.update(enable="Enable the plugin in CmfGram > Chats.",start="Tap Start in Watch.",
+                     busy="Wait for the watch.",ble="Wait for BLE.",pin="Watch > Show PIN.",
+                     open="Open CmfGram on the watch.",linked="Refresh your watch.")
+    __description__ = "Build 24. Toggle a chat from the CmfGram menu. Find the PIN in Watch > Show PIN."
 
 def locked():
     return bool(SharedConfig.appLocked or SharedConfig.isWaitingForPasscodeEnter)
 
 def label(user):
-    return " ".join(str(s) for s in (user.first_name, user.last_name) if s).strip() or "Контакт"
+    return " ".join(str(s) for s in (user.first_name, user.last_name) if s).strip() or lang("Контакт","Contact")
 
 def clean(value):
     return " ".join(str(value or "").split())
@@ -38,17 +62,21 @@ def clean(value):
 class CmfGramPlugin(BasePlugin):
     def on_plugin_load(self):
         self.faces = {}
+        self.media = {}
+        self.owned = {}
+        self.active = True
         self.live = True
         self.ctx = ApplicationLoader.applicationContext
         self.uri = Uri.parse("content://" + AUTH)
         self.chosen = json.loads(self.get_setting("chats_v2", "[]"))
         self.menu = self.add_menu_item(MenuItemData(
-            menu_type=MenuItemType.CHAT_ACTION_MENU, text="CmfGram · добавить / убрать",
+            menu_type=MenuItemType.CHAT_ACTION_MENU, text=lang("CmfGram · добавить / убрать","CmfGram · add / remove"),
             icon="msg_devices", on_click=self.toggle))
         run_on_queue(self.poll, PLUGINS_QUEUE, 200)
 
     def on_plugin_unload(self):
         self.live = False
+        self.owned.clear(); self.media.clear()
         if self.menu:
             self.remove_menu_item(self.menu)
 
@@ -64,31 +92,51 @@ class CmfGramPlugin(BasePlugin):
             uid = int(get_user_config(acc).getClientUserId())
             key = f"{acc}:{uid}:{did}"
             chosen = [p for p in self.chosen if p["id"] != key]
-            if len(chosen) == len(self.chosen):
+            adding = len(chosen) == len(self.chosen)
+            if adding:
                 if len(chosen) >= 6:
-                    BulletinHelper.show_error("Уже выбрано 6 чатов. Убери один из них.")
+                    BulletinHelper.show_error(lang("Уже выбрано 6 чатов. Убери один из них.","Remove a chat first. Maximum 6."))
                     return
                 ctrl = get_messages_controller(acc)
                 if did > 0:
                     u = ctrl.getUser(Long.valueOf(did))
-                    name = "Избранное" if did == uid else label(u)
+                    name = lang("Избранное","Saved Messages") if did == uid else label(u)
                 else:
                     chat = ctrl.getChat(Long.valueOf(-did))
                     if getattr(chat, "forum", False) or getattr(chat, "noforwards", False):
-                        BulletinHelper.show_error("Форумы и защищённые чаты не поддерживаются")
+                        BulletinHelper.show_error(lang("Форумы и защищённые чаты не поддерживаются","Forums and protected chats are unsupported."))
                         return
                     name = str(chat.title)
                 chosen.append({"id":key, "title":clean(name)[:80]})
-                msg = "Чат добавлен на часы"
-            else:
-                msg = "Чат убран с часов"
             self.set_setting("chats_v2", json.dumps(chosen, ensure_ascii=False))
             self.faces.pop(key,None)
+            self.owned.clear(); self.media.clear()
             self.chosen = chosen
-            BulletinHelper.show_success(msg)
-            run_on_queue(lambda: self.poll(False))
+            run_on_queue(lambda: self.selection_feedback(chosen, adding), PLUGINS_QUEUE, 0)
         except Exception:
             BulletinHelper.show_error("Не удалось выбрать чат. Проверь версию SDK и тип диалога.")
+
+    def selection_feedback(self, chosen, adding):
+        if not self.live or self.chosen is not chosen or locked():
+            return
+        step = ""
+        if adding:
+            try:
+                if self.verified():
+                    state = self.ctx.getContentResolver().call(self.uri, "selection", None, Bundle())
+                    if state is not None:
+                        step = str(state.getString("step") or "")
+            except Exception:
+                pass  # The local selection also works with earlier bridges.
+        title = lang("Выбрано","Selected") if adding else lang("Чат убран","Removed")
+        message = f"{title} · {len(chosen)}/6"
+        if adding:
+            message += ". " + NEXT_STEP.get(step, lang("Проверь подключение в CmfGram.","Check CmfGram connection."))
+        def display():
+            if self.live and self.chosen is chosen and not locked():
+                BulletinHelper.show_success(message)
+        run_on_ui_thread(display)
+        self.poll(False)
 
     def verified(self):
         pm = self.ctx.getPackageManager()
@@ -104,6 +152,10 @@ class CmfGramPlugin(BasePlugin):
         if not self.live or locked() or not any(p["id"] == key for p in self.chosen):
             return False
         acc, uid, did = map(int, key.split(":"))
+        if did < 0:
+            chat = get_messages_controller(acc).getChat(Long.valueOf(-did))
+            if not chat or getattr(chat,"noforwards",False) or getattr(chat,"forum",False):
+                return False
         return uid > 0 and int(get_user_config(acc).getClientUserId()) == uid
 
     def result(self, token, ok, lines=None):
@@ -145,13 +197,13 @@ class CmfGramPlugin(BasePlugin):
             if bitmap is not None:
                 tiny = Bitmap.createScaledBitmap(bitmap,16,16,True)
                 raw = "".join("%06x" % (int(tiny.getPixel(x,y)) & 0xffffff) for y in range(16) for x in range(16))
-            self.faces[key] = (stamp,time.monotonic() + 60,raw)
+            self.faces[key] = (stamp,time.monotonic() + 300,raw)
             return raw
         except Exception:
             return ""
 
     def react(self, token, key, acc, did, message, value):
-        if not self.valid(key) or message <= 0 or value not in ("👍","❤","🔥","😂","👏","👎","remove"):
+        if not self.valid(key) or message <= 0 or value not in ("👍","❤","🔥","😂","👏","👎","remove","😍","🎉","🤔","😱","😭","🙏","👌","💯","🤝","⚡","💔"):
             self.result(token,False)
             return
         controller = get_messages_controller(acc)
@@ -177,6 +229,86 @@ class CmfGramPlugin(BasePlugin):
             self.result(token,ok)
         send_request(req,callback,account=acc)
 
+    def access(self, key, m, uid):
+        # Never infer ownership from a display name or a command sent by the watch.
+        mid = int(m.id)
+        if not m.out or mid <= 0 or not self.safe_message(m):
+            return "i"
+        sender = getattr(m, "from_id", None)
+        if (getattr(m,"post",False) or getattr(m,"action",None)
+                or (sender and int(getattr(sender,"user_id",0)) != uid)):
+            return "o"
+        text = str(m.message or "")
+        entities = getattr(m, "entities", None)
+        media = getattr(m, "media", None)
+        plain = (not media or (hasattr(TLRPC,"TL_messageMediaEmpty") and
+                               isinstance(media, TLRPC.TL_messageMediaEmpty)))
+        editable = bool(plain and text.strip() and not getattr(m,"fwd_from",None)
+                        and not getattr(m,"via_bot_id",0) and not (entities and entities.size())
+                        and len(text)<=147 and len(text.encode())<=234)
+        self.owned[(key, mid)] = (time.monotonic()+900, editable)
+        return "e" if editable else "d"
+
+    def change(self, token, key, acc, did, mid, op, text):
+        item = self.owned.pop((key,mid), None)
+        if not item or item[0]<=time.monotonic() or not self.valid(key) or mid<=0:
+            self.result(token, False)
+            return
+        ctrl = get_messages_controller(acc)
+        peer = ctrl.getInputPeer(did)
+        channel = int(getattr(peer, "channel_id", 0))
+        if not peer or (channel and channel != -did):
+            self.result(token, False)
+            return
+        if op == "edit":
+            if not item[1] or not text.strip() or len(text)>147 or len(text.encode())>234:
+                self.result(token, False)
+                return
+            req = TLRPC.TL_messages_editMessage()
+            req.peer, req.id, req.flags, req.message = peer, mid, 2048, text
+        elif op == "delete":
+            from java.lang import Integer
+            if channel:
+                req = TLRPC.TL_channels_deleteMessages()
+                req.channel = ctrl.getInputChannel(channel)
+                if not req.channel:
+                    self.result(token, False)
+                    return
+            else:
+                req = TLRPC.TL_messages_deleteMessages()
+                req.revoke = True
+            req.id.add(Integer.valueOf(mid))
+        else:
+            self.result(token, False)
+            return
+        def callback(resp, error):
+            ok = bool(resp and not error and self.valid(key))
+            if ok:
+                self.media.pop((key,mid),None)
+                if op == "edit":
+                    try:
+                        ctrl.processUpdates(resp,False)
+                    except Exception:
+                        pass
+                else:
+                    # Update only the client's local cache AFTER server confirmation.
+                    def sync_cache():
+                        try:
+                            if self.valid(key):
+                                ctrl.deleteMessages(req.id,None,None,did,0,True,0,True)
+                        except Exception:
+                            pass
+                    run_on_ui_thread(sync_cache)
+                    try:
+                        if channel:
+                            ctrl.processNewChannelDifferenceParams(resp.pts,resp.pts_count,channel)
+                        else:
+                            ctrl.processNewDifferenceParams(-1,resp.pts,-1,resp.pts_count)
+                    except Exception:
+                        pass
+            self.result(token,ok)
+        send_request(req,callback,account=acc)
+
     def snapshot(self, p):
         item = {"id":p["id"], "title":p["title"]}
         try:
@@ -186,19 +318,149 @@ class CmfGramPlugin(BasePlugin):
             dialog = ctrl.getDialog(did)
             top = int(dialog.top_message)
             item.update(top=top, unread=int(dialog.unread_count), incoming=int(dialog.unread_count)>0)
+            if did > 0 and did != uid:
+                item["read"] = max(0, int(getattr(dialog,"read_outbox_max_id",0)))
+            try:
+                item["typing"] = bool(ctrl.getPrintingString(did,0,False)) and int(ctrl.getPrintingStringType(did,0)) == 0
+            except Exception:
+                item["typing"] = False
             items = ctrl.dialogMessage.get(did)
             for i in range(items.size()):
                 m = items.get(i).messageOwner
                 if int(m.id) != top:
                     continue
-                if getattr(m,"noforwards",False) or getattr(m,"ttl_period",0):
+                if not self.safe_message(m):
                     item["incoming"]=False
                     break
-                item.update(incoming=not bool(m.out), preview=clean(str(m.message or "[вложение]"))[:60])
+                item.update(incoming=not bool(m.out), preview=clean(str(m.message or self.placeholder(m)))[:100])
                 break
         except Exception:
             pass
         return item
+
+    @staticmethod
+    def safe_message(m):
+        media = getattr(m,"media",None)
+        return not (getattr(m,"noforwards",False) or getattr(m,"ttl_period",0)
+                    or getattr(m,"ttl",0) or getattr(media,"ttl_seconds",0)
+                    or getattr(media,"spoiler",False))
+
+    @staticmethod
+    def media_kind(m):
+        item = getattr(m,"media",None)
+        if item is None:
+            return ""
+        photo = getattr(item,"photo",None)
+        if photo and getattr(photo,"sizes",None) is not None:
+            return "photo"
+        doc = getattr(item,"document",None)
+        if doc:
+            try:
+                from org.telegram.messenger import MessageObject
+                if MessageObject.isVoiceDocument(doc):
+                    return "voice"
+            except Exception:
+                attrs = getattr(doc,"attributes",None)
+                if attrs and any(getattr(attrs.get(i),"voice",False) for i in range(attrs.size())):
+                    return "voice"
+        return ""
+
+    def placeholder(self,m):
+        return {"photo":lang("[Фото]","[Photo]"),"voice":lang("[Голосовое]","[Voice note]")}.get(self.media_kind(m),lang("[вложение]","[Attachment]"))
+
+    def attachment(self,token,key,acc,mid,kind):
+        # Only the exact message returned by a history query can supply a descriptor.
+        record = self.media.get((key,mid))
+        if not record or mid<=0 or record[0]<=time.monotonic() or record[1]!=kind:
+            return self.result(token,False)
+        from org.telegram.messenger import FileLoader
+        from android.os import ParcelFileDescriptor
+        owner = record[2]
+        loader = FileLoader.getInstance(acc)
+        photo = kind=="photo"
+        obj = (FileLoader.getClosestPhotoSizeWithSize(owner.media.photo.sizes,320,False,None,True)
+               if photo else owner.media.document)
+        if not obj or (not photo and int(obj.size)>5*1024*1024):
+            return self.result(token,False)
+        def attempt(left):
+            fd = None
+            try:
+                if not self.valid(key) or not self.safe_message(owner) or self.media.get((key,mid))!=record:
+                    return self.result(token,False)
+                paths = [loader.getPathToAttach(obj,True),loader.getPathToAttach(obj,False),
+                         loader.getPathToMessage(owner)]
+                for file in paths:
+                    if file and file.isFile() and 0 < file.length() <= 16*1024*1024:
+                        if not self.verified():
+                            return
+                        fd = ParcelFileDescriptor.open(file,ParcelFileDescriptor.MODE_READ_ONLY)
+                        out = Bundle()
+                        out.putParcelable("attachment",fd)
+                        out.putBoolean("ok",True)
+                        self.ctx.getContentResolver().call(self.uri,"result",token,out)
+                        return
+                if left==0:
+                    return self.result(token,False)
+                if left==26:
+                    if photo:
+                        from org.telegram.messenger import ImageLocation
+                        loader.loadFile(ImageLocation.getForPhoto(obj,owner.media.photo),owner,"jpg",1,1)
+                    else:
+                        loader.loadFile(obj,owner,1,1)
+                run_on_queue(lambda:attempt(left-1),PLUGINS_QUEUE,450)
+            except Exception:
+                self.result(token,False)
+            finally:
+                if fd is not None:
+                    fd.close()
+        attempt(26)
+
+
+    def older_quotes(self,token,key,acc,did,peer,lines,missing):
+        # One bounded lookup. A failed lookup never hides the current page.
+        def finish():
+            if self.valid(key):
+                self.result(token,True,lines)
+            else:
+                self.result(token,False)
+        try:
+            from java.lang import Integer
+            channel = int(getattr(peer,"channel_id",0))
+            if channel:
+                if channel != -did:
+                    return finish()
+                req = TLRPC.TL_channels_getMessages()
+                req.channel = get_messages_controller(acc).getInputChannel(channel)
+                if not req.channel:
+                    return finish()
+            else:
+                req = TLRPC.TL_messages_getMessages()
+            for mid in missing:
+                req.id.add(Integer.valueOf(mid))
+            def handle(resp,error):
+                try:
+                    if not error and resp and self.valid(key):
+                        for i in range(min(12,resp.messages.size())):
+                            original = resp.messages.get(i)
+                            mid = int(original.id)
+                            if mid not in missing or not self.safe_message(original):
+                                continue
+                            origin = getattr(original,"peer_id",None)
+                            if not origin:
+                                continue
+                            uid = int(getattr(origin,"user_id",0))
+                            group = int(getattr(origin,"chat_id",0)) or int(getattr(origin,"channel_id",0))
+                            if (uid or -group) != did:
+                                continue
+                            body = clean(original.message or self.placeholder(original))[:80]
+                            for pos in missing[mid]:
+                                lines[pos] = lines[pos].replace("«#"+str(mid)+"»","«"+body+"»",1)
+                except Exception:
+                    pass
+                finish()
+            send_request(req,handle,account=acc)
+        except Exception:
+            finish()
 
     def history(self, token, key, acc, did, offset=0):
         req = TLRPC.TL_messages_getHistory()
@@ -217,21 +479,114 @@ class CmfGramPlugin(BasePlugin):
                 for i in range(resp.users.size()):
                     user = resp.users.get(i)
                     names[int(user.id)] = label(user)
-                lines = []
+                originals = {}
+                for i in range(min(12,resp.messages.size())):
+                    original = resp.messages.get(i)
+                    if self.safe_message(original):
+                        originals[int(original.id)] = clean(original.message or self.placeholder(original))[:80]
+                lines, missing = [], {}
                 for i in range(min(12,resp.messages.size())):
                     m = resp.messages.get(i)
-                    if getattr(m, "noforwards",False) or getattr(m,"ttl_period",0):
+                    if not self.safe_message(m):
                         continue
-                    sender = "Я" if m.out else "Собеседник"
+                    sender = lang("Я","Me") if m.out else lang("Собеседник","Contact")
                     if not m.out and did < 0:
-                        sender = names.get(int(getattr(m.from_id, "user_id", 0)), "Группа")
+                        sender = names.get(int(getattr(m.from_id, "user_id", 0)), lang("Группа","Group"))
                     t = time.strftime("%H:%M",time.localtime(int(m.date)))
-                    body = str(m.message or "") or "[вложение]"
-                    lines.append(str(int(m.id))+"|"+f"{t} {clean(sender)[:16]} - {body}")
-                self.result(token, True, lines)
+                    kind = self.media_kind(m)
+                    mid = int(m.id)
+                    if kind:
+                        self.media[(key,mid)] = (time.monotonic()+900,kind,m)
+                    body = str(m.message or "") or self.placeholder(m)
+                    if mid <= 0:
+                        continue
+                    access = self.access(key,m,int(key.split(":")[1]))
+                    name = clean(sender).replace(" - "," ")[:16]
+                    header = getattr(m,"reply_to",None)
+                    ref = int(getattr(header,"reply_to_msg_id",0) or 0)
+                    if ref > 0 and not m.out and not getattr(header,"reply_to_peer_id",None):
+                        if ref not in originals:
+                            missing.setdefault(ref,[]).append(len(lines))
+                        quote = originals.get(ref) or ("#" + str(ref))
+                        body = "«" + quote + "»\n" + body
+                    lines.append(f"{mid}|{kind}|{access}|{t} {name} - {body}")
+                now = time.monotonic()
+                self.owned = dict([(k,v) for k,v in self.owned.items() if v[0]>now][-144:])
+                self.media = dict([(k,v) for k,v in self.media.items() if v[0]>now][-144:])
+                if missing:
+                    self.older_quotes(token,key,acc,did,req.peer,lines,missing)
+                else:
+                    self.result(token, True, lines)
             except Exception:
                 self.result(token, False)
         send_request(req, callback, account=acc)
+
+    def recording(self, token, key, acc, did, audio):
+        """Upload only the confirmed in-memory Ogg note. Never retry sendMedia."""
+        from org.telegram.tgnet import NativeByteBuffer
+        import base64
+        from android.util import Base64
+        data = bytes(int(x)&255 for x in audio)
+        if not (0 < len(data) <= 450000 and data.startswith(b"OggS") and b"OpusHead" in data[:80]):
+            return self.result(token,False)
+        page = data.rfind(b"OggS")
+        duration = int.from_bytes(data[page+6:page+14],"little")
+        if duration < 16000 or duration > 92*48000:
+            return self.result(token,False)
+        ref = secrets.randbits(63) or 1
+        parts = (len(data)+65535)//65536
+        until = time.monotonic()+45
+        def step(i):
+            try:
+                if not self.valid(key) or time.monotonic()>until:
+                    return self.result(token,False)
+                if i < parts:
+                    chunk = data[i*65536:(i+1)*65536]
+                    request = TLRPC.TL_upload_saveFilePart()
+                    request.file_id = ref
+                    request.file_part = i
+                    buf = NativeByteBuffer(len(chunk))
+                    buf.writeBytes(Base64.decode(base64.b64encode(chunk).decode("ascii"),2))
+                    buf.rewind()
+                    request.bytes = buf
+                    def uploaded(response,error):
+                        if error or not isinstance(response,TLRPC.TL_boolTrue):
+                            return self.result(token,False)
+                        step(i+1)
+                    send_request(request,uploaded,account=acc)
+                    return
+                ctrl = get_messages_controller(acc)
+                request = TLRPC.TL_messages_sendMedia()
+                request.peer = ctrl.getInputPeer(did)
+                if not request.peer:
+                    return self.result(token,False)
+                file = TLRPC.TL_inputFile()
+                file.id = ref
+                file.name = "voice.ogg"
+                file.parts = parts
+                file.md5_checksum = hashlib.md5(data).hexdigest()
+                media = TLRPC.TL_inputMediaUploadedDocument()
+                media.file = file
+                media.mime_type = "audio/ogg"
+                attribute = TLRPC.TL_documentAttributeAudio()
+                attribute.voice = True
+                attribute.duration = max(1,round((duration-312)/48000))
+                media.attributes.add(attribute)
+                request.media = media
+                request.random_id = secrets.randbits(63) or 1
+                request.message = ""
+                def completed(response,error):
+                    ok = bool(response and not error)
+                    if ok:
+                        try:
+                            ctrl.processUpdates(response,False)
+                        except Exception:
+                            pass
+                    self.result(token,ok,["sent"] if ok else None)
+                send_request(request,completed,account=acc)
+            except Exception:
+                self.result(token,False)
+        step(0)
 
     def poll(self, repeat=True):
         if not self.live:
@@ -241,15 +596,26 @@ class CmfGramPlugin(BasePlugin):
         try:
             if (not self.chosen and repeat) or not self.verified():
                 return
+            if not self.active and repeat:
+                status = self.ctx.getContentResolver().call(self.uri, "status", None, Bundle())
+                if not status or not status.getBoolean("active",False):
+                    return
             data = Bundle()
-            if locked(): self.faces.clear()
+            if locked():
+                self.faces.clear()
+                self.owned.clear(); self.media.clear()
             data.putBoolean("locked",locked())
+            data.putString("pluginBuild",PLUGIN_BUILD)
             data.putString("peers",json.dumps([self.snapshot(p) for p in self.chosen if self.valid(p["id"])],
                                              ensure_ascii=False))
             job = self.ctx.getContentResolver().call(self.uri, "poll", None, data)
             if job is None or not job.getBoolean("active",False):
+                self.active = False
+                self.owned.clear()
+                self.media.clear()
                 return
-            delay = 1000
+            self.active = True
+            delay = max(800,min(5000,int(job.getString("interval") or 1000)))
             token = job.getString("token")
             if not token:
                 return
@@ -260,6 +626,12 @@ class CmfGramPlugin(BasePlugin):
             acc, uid, did = map(int,key.split(":"))
             if op == "read":
                 self.history(token,key,acc,did,int(job.getString("text") or 0))
+            elif op in ("photo","voice"):
+                self.attachment(token,key,acc,int(job.getString("reply") or 0),op)
+            elif op in ("edit","delete"):
+                self.change(token,key,acc,did,int(job.getString("reply") or 0),op,str(job.getString("text") or ""))
+            elif op == "recording":
+                self.recording(token,key,acc,did,job.getByteArray("audio"))
             elif op == "react":
                 self.react(token,key,acc,did,int(job.getString("reply") or 0),str(job.getString("text") or ""))
             elif op == "send":
@@ -268,6 +640,30 @@ class CmfGramPlugin(BasePlugin):
                     self.result(token,False)
                     return
                 reply = int(job.getString("reply") or 0)
+                if hasattr(TLRPC,"TL_messages_sendMessage"):
+                    ctrl = get_messages_controller(acc)
+                    request = TLRPC.TL_messages_sendMessage()
+                    request.peer = ctrl.getInputPeer(did)
+                    if not request.peer:
+                        self.result(token,False)
+                        return
+                    request.random_id = secrets.randbits(63) or 1
+                    request.message = text
+                    if reply > 0:
+                        header = TLRPC.TL_inputReplyToMessage()
+                        header.reply_to_msg_id = reply
+                        request.reply_to = header
+                        request.flags = int(request.flags) | 1
+                    def completed(response,error):
+                        ok = bool(response and not error and self.live and self.valid(key))
+                        if ok:
+                            try:
+                                ctrl.processUpdates(response,False)
+                            except Exception:
+                                pass
+                        self.result(token,ok,["sent"] if ok else None)
+                    send_request(request,completed,account=acc)
+                    return
                 if reply > 0:
                     send_text(did, text, account=acc, replyToMsg=reply)
                 else:

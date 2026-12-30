@@ -21,15 +21,34 @@ final class WatchInstall {
   int i=8;while(i<32&&h[i]!=0)i++;
   return new String(h,8,i-8,StandardCharsets.UTF_8);
  }
+ // This query only reads INFO headers. It never writes to the watch or
+ // changes the active session, even with an older installed app.
+ static String installedVersion(Wire w)throws Exception{
+  byte[] stub=info(w,254);
+  if(stub.length!=6||stub[5]!=2)throw new IOException("Проверь модель часов и FMC");
+  int slots=slots(stub);
+  for(int i=0;i<slots;i++){
+   byte[] h=info(w,i);
+   if(h.length==0)continue;
+   if(h.length!=64)throw new IOException("Неполный ответ часов");
+   if(h[6]!=0||!"CmfGram".equals(name(h)))continue;
+   if(le(h,52)!=Pairing.crc(h,0,52))throw new IOException("Повтори проверку версии");
+   int v=le(h,32);
+   if(v<1)throw new IOException("Версия не указана");
+   return (v/1000000)+"."+(v/1000%1000)+"."+(v%1000);
+  }
+  return "";
+ }
+ private static int slots(byte[] stub){int v=le(stub,0);return v>=26?24:v>=8?16:8;}
  static int install(Wire w,byte[] p,Progress progress)throws Exception{
   if(!"CmfGram".equals(name(p))||p[6]!=0||p.length!=64L+le(p,36)+4L*le(p,44)||le(p,48)!=Pairing.crc(p,64,p.length-64)||le(p,52)!=Pairing.crc(p,0,52))throw new IOException("Неверный пакет");
   byte[] stub=info(w,254);
-  if(stub.length!=6||stub[5]!=2||(stub[4]&255)<(p[7]&255))throw new IOException("Нужен FMC для Watch 3 Pro с ABI 1.3");
+  if(stub.length!=6||stub[5]!=2||(stub[4]&255)<(p[7]&255))throw new IOException("Для установки приложений нужен FMC для Watch 3 Pro. Открой «Как установить FMC?»");
   byte[] shell=w.request(0x90A0,new byte[]{(byte)252});
   if(shell.length==65&&shell[0]==0&&shell[7]==2)throw new IOException("figOS не поддерживается");
   byte[] loader=info(w,255);
-  if(loader.length!=64||loader[6]!=1||loader[56]!=2)throw new IOException("Нужен App Loader для Watch 3 Pro");
-  int v=le(stub,0),slots=v>=26?24:v>=8?16:8,free=-1,slot=-1,legacy=-1;
+  if(loader.length!=64||loader[6]!=1||loader[56]!=2)throw new IOException("На часах не найден загрузчик приложений. Открой «Как установить FMC?»");
+  int slots=slots(stub),free=-1,slot=-1,legacy=-1;
   for(int i=0;i<slots;i++){
    byte[] h=info(w,i);
    if(h.length==0){if(free<0)free=i;continue;}

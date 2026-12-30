@@ -31,6 +31,23 @@ public class InstallTest{
   }
  }
  public static void main(String[] args)throws Exception{
+  for(int v:new int[]{3008,4001,5000,3009000,4000000}){
+   byte[] header=Arrays.copyOf(Files.readAllBytes(Path.of(args[0])),64);
+   java.nio.ByteBuffer buf=java.nio.ByteBuffer.wrap(header).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+   buf.putInt(32,v);buf.putInt(52,Pairing.crc(header,0,52));
+   WatchInstall.Wire w=(cmd,p)->{
+    if(cmd!=0x90A0||p.length!=1)throw new AssertionError("Unexpected write");
+    if((p[0]&255)==254)return new byte[]{0,36,0,0,0,4,2};
+    if(p[0]!=23)return new byte[]{0};
+    byte[] r=new byte[65];System.arraycopy(header,0,r,1,64);return r;
+   };
+   String expected=v==3008?"0.3.8":v==4001?"0.4.1":v==5000?"0.5.0":v==3009000?"3.9.0":"4.0.0";
+   if(!expected.equals(WatchInstall.installedVersion(w)))throw new AssertionError();
+   header[32]^=1;
+   try{WatchInstall.installedVersion(w);throw new AssertionError("Invalid header");}catch(IOException ok){}
+  }
+  if(!WatchInstall.installedVersion((cmd,p)->(p[0]&255)==254?new byte[]{0,26,0,0,0,4,2}:new byte[]{0}).isEmpty())throw new AssertionError();
+  System.out.println("Read-only watch version: legacy/current, last slot, empty, invalid header PASS");
   for(int mode=0;mode<6;mode++){
    Fake f=new Fake();f.image=Files.readAllBytes(Path.of(args[0]));f.found=mode==1||mode==5;f.legacy=mode==5;f.wrong=mode==2;f.full=mode==3;f.corrupt=mode==4;
    try{WatchInstall.install(f,f.image,v->{});if((mode>=2&&mode<=4)||!f.done)throw new AssertionError();}

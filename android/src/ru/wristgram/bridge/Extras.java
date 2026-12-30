@@ -6,7 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.*;
 
 final class Extras {
- static final String[] EMOJI={"👍","❤","🔥","😂","👏","👎","remove"};
+ static final String[] EMOJI={"👍","❤","🔥","😂","👏","👎","remove","😍","🎉","🤔","😱","😭","🙏","👌","💯","🤝","⚡","💔"};
  static final String RULES="экстра грамм = exteraGram\nси эм эф грам = CmfGram\nтелеграмм = Telegram\nвай фай = Wi-Fi\nблютуз = Bluetooth";
  static String replace(String text,String rules){
    Map<String,String> words=new LinkedHashMap<>();

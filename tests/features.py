@@ -7,11 +7,11 @@ out=root/'tests'/'features'
 out.mkdir(exist_ok=True)
 binary=root/'watch/target/sim/x86_64-unknown-linux-gnu/debug/wristgram'
 key=lambda direction: hashlib.sha256(b'WristGram-v1/'+direction+b'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'+b'1234').digest()
-cmd=['wait 200','shot pin']
+cmd=['wait 780','shot pin']
 def tap(x,y):
  cmd.extend([f't {x} {y}','wait 150'])
-for x,y in [(140,175),(233,175),(325,175),(140,228),(324,350)]:tap(x,y)
-epoch=1
+for x,y in [(220,260),(140,175),(233,175),(325,175),(140,228),(324,350)]:tap(x,y)
+epoch=2
 seq=0
 def packet(plain):
  global seq
@@ -56,7 +56,7 @@ tap(235,382)
 tap(320,285)
 tap(55,225)
 cmd.extend(['wait 23500','shot timeout'])
-epoch=2;seq=0
+epoch=3;seq=0
 listing(99,299,0)
 cmd.append("shot recovered")
 tap(310,290)

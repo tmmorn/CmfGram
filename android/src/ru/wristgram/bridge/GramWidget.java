@@ -19,17 +19,17 @@ public final class GramWidget extends AppWidgetProvider{
   return v;
  }
  static synchronized void refresh(Context c){
-  if(c==null)return;
+  if(c==null)return;Lang.init(c);
   long now=SystemClock.elapsedRealtime();
   if(check>now&&BridgeService.running&&last.length()>0)return;check=now+800;
   try{
-   String ble=BridgeService.ready?"BLE 3/3":BridgeService.running?"Поиск":"Выкл.";
+   String ble=BridgeService.linked()?Lang.t("На связи","Connected"):BridgeService.ready?Lang.t("BLE готов","BLE ready"):BridgeService.running?Lang.t("Поиск","Scan"):Lang.t("Выкл.","Off");
    SharedPreferences prefs=c.getSharedPreferences("bridge",0);
-   String mic=prefs.getBoolean("voice",false)&&c.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==0?"Диктовка включена":"Диктовка выключена";
-   String chats="Открыть чаты";
+   String mic=prefs.getBoolean("voice",false)&&c.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==0?Lang.t("Диктовка включена","Dictation on"):Lang.t("Диктовка выключена","Dictation off");
+   String chats=Lang.t("Открыть чаты","Open chats");
    if(BridgeService.running&&BridgeService.plugin&&ChatProvider.online()){
-    if(ChatProvider.locked)chats="Чаты скрыты";
-    else {long n=0;for(ChatProvider.Peer peer:ChatProvider.peers())n+=Math.max(0,peer.unread);chats="Непрочитано  "+n;}
+    if(ChatProvider.locked)chats=Lang.t("Чаты скрыты","Hidden");
+    else {long n=0;for(ChatProvider.Peer peer:ChatProvider.peers())n+=Math.max(0,peer.unread);chats=Lang.t("Непрочитано  ","Unread  ")+n;}
    }
    String stamp=ble+mic+chats;if(stamp.equals(last))return;
    ComponentName name=new ComponentName(c,GramWidget.class);

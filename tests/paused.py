@@ -7,15 +7,15 @@ out=root/'tests'/'paused'
 out.mkdir(exist_ok=True)
 binary=root/'watch/target/sim/x86_64-unknown-linux-gnu/debug/wristgram'
 key=lambda direction: hashlib.sha256(b'WristGram-v1/'+direction+b'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'+b'1234').digest()
-cmd=['wait 200','shot pin']
+cmd=['wait 780','shot pin']
 def tap(x,y):
  cmd.extend([f't {x} {y}','wait 150'])
-for x,y in [(140,175),(233,175),(325,175),(140,228),(324,350)]:tap(x,y)
+for x,y in [(220,260),(140,175),(233,175),(325,175),(140,228),(324,350)]:tap(x,y)
 seq=0
 def packet(plain):
  global seq
  seq+=1
- h=b'T3P'+struct.pack('<Q',1)+bytes(range(8))+struct.pack('<I',seq)
+ h=b'T3P'+struct.pack('<Q',2)+bytes(range(8))+struct.pack('<I',seq)
  v=h+AESGCM(key(b'P')).encrypt(h[11:23],plain,h)
  cmd.extend(['mx '+v.hex(),'wait 280'])
 def frag(kind,i,num,text):

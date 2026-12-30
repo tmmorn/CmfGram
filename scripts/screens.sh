@@ -12,7 +12,7 @@ mkdir -p "$r"/{build/com/android/tools,appclasses} tests/out
 cat > "$r/build/com/android/tools/test_config.properties" <<EOF
 android_resource_apk=$r/app.apk
 android_merged_manifest=$d/AndroidManifest.xml
-android_custom_package=ru.wristgram.bridge
+android_custom_package=ru.wristgram.bridge.beta
 EOF
 "$BUILD_TOOLS/aapt" package -f -M "$d/AndroidManifest.xml" -S "$d/res" -I "$ANDROID_JAR" -F "$r/app.apk"
 jars=(third_party/java/*.jar)

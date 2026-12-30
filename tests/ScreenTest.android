@@ -21,10 +21,181 @@ public class ScreenTest {
    v.draw(new Canvas(b));
    try(FileOutputStream file=new FileOutputStream("tests/out/"+name+".png")){b.compress(Bitmap.CompressFormat.PNG,100,file);}
  }
+ View byText(View root,String label){
+   if(root instanceof android.widget.TextView&&label.contentEquals(((android.widget.TextView)root).getText()))return root;
+   if(root instanceof ViewGroup)for(int i=0;i<((ViewGroup)root).getChildCount();i++){
+     View find=byText(((ViewGroup)root).getChildAt(i),label);if(find!=null)return find;
+   }
+   return null;
+ }
+ static final class Reply extends javax.net.ssl.HttpsURLConnection{
+  final int code;final String data;
+  Reply(String url,int status,String b)throws Exception{super(new java.net.URL(url));code=status;data=b;}
+  public String getCipherSuite(){return "test";}
+  public java.security.cert.Certificate[] getLocalCertificates(){return null;}
+  public java.security.cert.Certificate[] getServerCertificates(){return null;}
+  public void connect(){}
+  public void disconnect(){}
+  public boolean usingProxy(){return false;}
+  public int getResponseCode(){return code;}
+  public java.io.InputStream getInputStream(){return new ByteArrayInputStream(data.getBytes(java.nio.charset.StandardCharsets.UTF_8));}
+  public String getHeaderField(String key){
+    if("Retry-After".equals(key)&&code==429)return "120";
+    if("Location".equals(key)&&code==302)return data;
+    return null;
+  }
+ }
+ @Test @Config(qualifiers="w320dp-h640dp-xxhdpi")
+ public void compactHome()throws Exception{
+   MainActivity main=Robolectric.buildActivity(MainActivity.class).setup().get();
+   BridgeService.running=false;BridgeService.ready=false;BridgeService.status="Мост выключен";
+   main.refreshState();main.selectTab(0);shot(main,"compact",320,640);
+   Assert.assertNotNull(byText(main.findViewById(android.R.id.content),"Показать PIN"));
+   Assert.assertTrue(main.compact());
+ }
+ @Test public void selectionHints()throws Exception{
+   Context c=RuntimeEnvironment.getApplication();
+   SharedPreferences prefs=c.getSharedPreferences("bridge",0);
+   prefs.edit().putBoolean("plugin",false).apply();
+   Assert.assertEquals("enable",ChatProvider.selectionHint(c));
+   prefs.edit().putBoolean("plugin",true).putBoolean("requirePin",true).apply();
+   BridgeService.running=false;BridgeService.ready=false;BridgeService.clearWatchInfo();
+   Assert.assertEquals("start",ChatProvider.selectionHint(c));
+   BridgeService.running=true;
+   Assert.assertEquals("ble",ChatProvider.selectionHint(c));
+   BridgeService.ready=true;BridgeService.installing=true;
+   Assert.assertEquals("busy",ChatProvider.selectionHint(c));
+   BridgeService.installing=false;
+   Assert.assertEquals("pin",ChatProvider.selectionHint(c));
+   prefs.edit().putBoolean("requirePin",false).apply();
+   Assert.assertEquals("open",ChatProvider.selectionHint(c));
+   BridgeService.watchSeen=android.os.SystemClock.elapsedRealtime()+1;
+   Assert.assertEquals("linked",ChatProvider.selectionHint(c));
+   BridgeService.running=false;BridgeService.ready=false;BridgeService.clearWatchInfo();
+   prefs.edit().remove("requirePin").remove("plugin").apply();
+ }
+ @Test public void sourceFallback()throws Exception{
+   SharedPreferences p=Updates.prefs(RuntimeEnvironment.getApplication());
+   p.edit().clear().putBoolean(Updates.AUTO,false).apply();
+   final int[] hit={0};final String[] to={ReleaseInfo.REPO+"/tag/v4.0.1"};
+   final String[] assets={"<a href=\"/tmmorn/CmfGram/releases/download/v4.0.1/CmfGram-4.0.1.apk\">APK</a>"};
+   Updates.Transport fake=url->{
+    try{
+     if(url.equals(ReleaseInfo.FEED)){hit[0]++;return new Reply(url,429,"");}
+     if(url.equals(ReleaseInfo.LATEST))return new Reply(url,302,to[0]);
+     if(url.equals(ReleaseInfo.REPO+"/expanded_assets/v4.0.1"))return new Reply(url,200,assets[0]);
+     throw new AssertionError(url);
+    }catch(Exception e){throw new IOException(e);}
+   };
+   long t=1900000000000L;
+   Updates.refresh(p,fake,true,t);
+   Assert.assertEquals(1,hit[0]);Assert.assertEquals(t+120000,p.getLong("apiAfter",0));
+   Assert.assertTrue(p.getBoolean("webVerified",false));Assert.assertEquals("v4.0.1",p.getString("stable",""));
+   Assert.assertEquals(t,p.getLong("checked",0));
+   to[0]="https://example.com/tmmorn/CmfGram/releases/tag/v4.0.0";
+   Updates.refresh(p,fake,true,t+30000);
+   Assert.assertEquals(1,hit[0]);Assert.assertTrue(p.contains("failure"));Assert.assertEquals("v4.0.1",p.getString("stable",""));
+   to[0]="/tmmorn/CmfGram/releases/tag/v4.0.1";
+   assets[0]="<a href=\"/tmmorn/Other/releases/download/v4.0.1/CmfGram.apk\">Unknown</a>";
+   p.edit().remove("stable").apply();Updates.refresh(p,fake,true,t+125000);
+   Assert.assertEquals(2,hit[0]);Assert.assertFalse(p.getBoolean("webVerified",true));
+   Assert.assertFalse(p.contains("stable"));Assert.assertFalse(p.contains("failure"));
+   Assert.assertEquals("v4.0.1",p.getString("webTag",""));
+   Assert.assertEquals(t+180000L,ReleaseInfo.retryAt(t,"60","0","1900000180"));
+   Assert.assertNull(ReleaseInfo.redirect(ReleaseInfo.REPO+"/tag/v4.0.0-beta.2"));
+   Assert.assertNull(ReleaseInfo.redirect(ReleaseInfo.REPO+"/tag/v4.0.0/abc"));
+   Updates.refresh(p,fake,false,t+500000);Assert.assertEquals(2,hit[0]);
+ }
+ @Test public void recordedResponses()throws Exception{
+    String dir=System.getenv("CMF_RELEASE_FIXTURES");org.junit.Assume.assumeTrue(dir!=null);
+    java.nio.file.Path root=new File(dir).toPath();
+    String receipt=new String(java.nio.file.Files.readAllBytes(root.resolve("api.data")),"UTF-8");
+    String assets=new String(java.nio.file.Files.readAllBytes(root.resolve("assets.data")),"UTF-8");
+    String location=java.nio.file.Files.readAllLines(root.resolve("latest.headers")).stream()
+        .filter(l->l.toLowerCase(java.util.Locale.US).startsWith("location:")).findFirst().get().substring(9).trim();
+    ReleaseInfo viaAPI=ReleaseInfo.select(receipt)[0],viaPage=ReleaseInfo.redirect(location);
+    Assert.assertNotNull(viaPage);Assert.assertTrue(viaPage.hasPackage(assets));
+    Assert.assertEquals(viaAPI.tag,viaPage.tag);
+    android.content.Context ctx=RuntimeEnvironment.getApplication();SharedPreferences p=Updates.prefs(ctx);
+    p.edit().clear().putBoolean(Updates.AUTO,false).apply();
+    final int[] status={200};
+    Updates.Transport captured=url->{
+     try{
+      if(url.equals(ReleaseInfo.FEED))return new Reply(url,status[0],receipt);
+      if(url.equals(ReleaseInfo.LATEST))return new Reply(url,302,location);
+      if(url.equals(ReleaseInfo.REPO+"/expanded_assets/"+viaPage.tag))return new Reply(url,200,assets);
+      throw new AssertionError(url);
+     }catch(Exception e){throw new IOException(e);}
+    };
+    long t=System.currentTimeMillis();
+    Updates.refresh(p,captured,true,t);
+    Assert.assertEquals(viaAPI.tag,p.getString("stable",""));Assert.assertFalse(p.contains("webTag"));
+    status[0]=429;Updates.refresh(p,captured,true,t+35000);
+    Assert.assertEquals(viaAPI.tag,p.getString("webTag",""));Assert.assertTrue(p.getBoolean("webVerified",false));
+    Updates.refresh(p,url->{throw new IOException();},true,t+80000);
+    Assert.assertEquals(viaAPI.tag,p.getString("stable",""));Assert.assertTrue(p.contains("failure"));
+    Assert.assertEquals(t+35000,p.getLong("webTime",0));
+    System.out.println("GitHub API and website: "+viaPage.tag+" / APK present / cache verified");
+ }
+ @Test public void newFeatures()throws Exception{
+    Context ctx=RuntimeEnvironment.getApplication();
+    SharedPreferences p=ctx.getSharedPreferences("bridge",0);
+    p.edit().putBoolean("english",true).putBoolean("tutorial50",true).apply();
+    Updates.prefs(ctx).edit().putBoolean(Updates.AUTO,false).apply();
+    try(ActivityController<MainActivity> controller=Robolectric.buildActivity(MainActivity.class).setup()){
+     MainActivity main=controller.get();
+     View root=main.findViewById(android.R.id.content);
+     main.selectTab(1);Assert.assertNotNull(byText(root,"CmfGram Quick"));
+     byText(root,"Telegram TinyASR · English").performClick();Assert.assertEquals(1,Tiny.choice(ctx));
+     main.selectTab(3);
+     byText(root,"Undo send").performClick();Assert.assertFalse(p.getBoolean("undo",true));
+     byText(root,"Undo window   4 s").performClick();
+     android.app.AlertDialog undo=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+     byText(undo.getWindow().getDecorView(),"10").performClick();undo.getButton(-1).performClick();
+     Assert.assertEquals(10,p.getInt("delay",4));
+     byText(root,"Battery threshold   20%").performClick();
+     android.app.AlertDialog eco=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+     byText(eco.getWindow().getDecorView(),"30").performClick();eco.getButton(-1).performClick();
+     Assert.assertEquals(30,p.getInt("ecoLimit",20));
+     byText(root,"Four reactions").performClick();
+     android.app.AlertDialog rx=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+     byText(rx.getWindow().getDecorView(),"💔").performClick();rx.getButton(-1).performClick();
+     Assert.assertEquals(17,p.getInt("rx0",0));
+     byText(root,"watch стоп").performClick();
+     android.app.AlertDialog phrase=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+     byText(phrase.getWindow().getDecorView(),"конец диктовки").performClick();phrase.getButton(-1).performClick();
+     Assert.assertEquals("конец диктовки",p.getString("stopPhrase",""));
+     Assert.assertNotNull(byText(root,"Language"));
+     Usage.watch(ctx,29,false);Assert.assertTrue(Usage.eco(ctx));
+     byText(root,"Automatic saver").performClick();Assert.assertFalse(Usage.eco(ctx));
+     byText(root,"Usage and battery").performClick();
+     org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog().dismiss();
+     byText(root,"Report a bug").performClick();
+     Assert.assertEquals("https://t.me/tmmorn",org.robolectric.Shadows.shadowOf(main).getNextStartedActivity().getDataString());
+     Assert.assertNull(Headphones.device(ctx));
+     shot(main,"english-settings",392,860);
+    }finally{p.edit().clear().apply();Lang.init(ctx);Usage.disconnect();}
+ }
  @Test public void picture() throws Exception {
+   Context ctx=RuntimeEnvironment.getApplication();
+   SharedPreferences settings=Updates.prefs(ctx);
+   settings.edit().clear().putBoolean(Updates.AUTO,false).apply();
    try(ActivityController<MainActivity> controller=Robolectric.buildActivity(MainActivity.class).setup()){
     MainActivity main=controller.get();
-    android.widget.RemoteViews remote=GramWidget.layout(main,"BLE 3/3","Непрочитано  12","Диктовка выключена");
+    for(int i=0;i<6;i++){
+     android.app.AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+     Assert.assertTrue(dialog.isShowing());View wrapper=dialog.getWindow().getDecorView();
+     wrapper.measure(View.MeasureSpec.makeMeasureSpec(1040,1073741824),View.MeasureSpec.makeMeasureSpec(1710,View.MeasureSpec.AT_MOST));
+     wrapper.layout(0,0,1040,wrapper.getMeasuredHeight());
+     Bitmap guide=Bitmap.createBitmap(1040,wrapper.getMeasuredHeight(),Bitmap.Config.ARGB_8888);
+     wrapper.draw(new Canvas(guide));
+     try(FileOutputStream file=new FileOutputStream("tests/out/tutorial"+i+".png")){guide.compress(Bitmap.CompressFormat.PNG,100,file);}
+     byText(wrapper,i==5?"Готово":"Далее").performClick();
+    }
+    Assert.assertTrue(main.getSharedPreferences("bridge",0).getBoolean("tutorial50",false));
+    byText(main.findViewById(android.R.id.content),"Экономия заряда").performClick();
+    Assert.assertTrue(main.getSharedPreferences("bridge",0).getBoolean("eco",false));
+    android.widget.RemoteViews remote=GramWidget.layout(main,"На связи","Непрочитано  12","Диктовка выключена");
     View widget=remote.apply(main,new android.widget.FrameLayout(main));
     widget.measure(View.MeasureSpec.makeMeasureSpec(900,1073741824),View.MeasureSpec.makeMeasureSpec(405,1073741824));widget.layout(0,0,900,405);
     Bitmap w=Bitmap.createBitmap(900,405,Bitmap.Config.ARGB_8888);widget.draw(new Canvas(w));
@@ -35,23 +206,221 @@ public class ScreenTest {
     main.onNewIntent(new Intent().putExtra("screen",1));
     org.junit.Assert.assertEquals(1,(int)org.robolectric.util.ReflectionHelpers.getField(main,"selectedTab"));
     for(int i=0;i<3;i++){main.selectTab(i);shot(main,"tab"+i,392,800);}
+    android.view.View root=main.findViewById(android.R.id.content);
+    Assert.assertTrue(BridgeService.needsPin(main));
+    main.selectTab(0);byText(root,"Показать PIN").performClick();
+    Assert.assertTrue((main.getWindow().getAttributes().flags&WindowManager.LayoutParams.FLAG_SECURE)!=0);
+    String first=BridgeService.pin(main);Assert.assertNotNull(byText(root,first));
+    main.selectTab(3);Assert.assertNull(byText(root,first));Assert.assertNotNull(byText(root,"Показать PIN"));
+    android.widget.Switch ask=(android.widget.Switch)byText(root,"Запрашивать PIN");Assert.assertTrue(ask.isChecked());
+    ask.performClick();org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog().getButton(-2).performClick();
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+    Assert.assertTrue(ask.isChecked());Assert.assertTrue(BridgeService.needsPin(main));
+    ask.performClick();org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick();
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+    Assert.assertFalse(ask.isChecked());Assert.assertTrue(BridgeService.getCode(main).endsWith("AUTO"));
+    Assert.assertNotNull(byText(root,"Без PIN"));shot(main,"no-pin",392,800);
+    java.util.List<byte[]> packets39=new java.util.ArrayList<>();
+    BridgeService service39=Robolectric.buildService(BridgeService.class).create().get();
+    byte[] automatic=WatchInstall.buf(11).put((byte)'T').put((byte)'3').put((byte)'A').putLong(42).array();
+    byte[] manual=automatic.clone();manual[2]='H';
+    BridgeService.Session trial=service39.new Session((slot,b)->packets39.add(b),BridgeService.getCode(main));
+    trial.receive(new Ble.Message(1,manual));Assert.assertTrue(packets39.isEmpty());
+    trial.receive(new Ble.Message(1,automatic));Assert.assertEquals(1,packets39.size());
+    Assert.assertFalse(trial.authenticated);
+    trial.receive(new Ble.Message(1,Protocol.seal(trial.kw,(byte)'W',42,trial.salt,1,new byte[]{16})));
+    Assert.assertTrue(trial.authenticated);
+    trial.receive(new Ble.Message(1,Protocol.seal(trial.kw,(byte)'W',42,trial.salt,2,new byte[]{123,52,46,48,46,48})));
+    Assert.assertEquals("4.0.0",BridgeService.watchVersion);
+    trial.reset();packets39.clear();
+    main.selectTab(3);
+    ask.performClick();org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick();
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+    Assert.assertTrue(BridgeService.needsPin(main));Assert.assertTrue(ask.isChecked());
+    Assert.assertNotEquals(first,BridgeService.pin(main));
+    BridgeService.Session locked=service39.new Session((slot,b)->packets39.add(b),BridgeService.getCode(main));
+    locked.receive(new Ble.Message(1,automatic));Assert.assertTrue(packets39.isEmpty());Assert.assertFalse(locked.authenticated);
+    locked.receive(new Ble.Message(1,manual));Assert.assertEquals(1,packets39.size());
+    locked.receive(new Ble.Message(1,Protocol.seal(trial.kw,(byte)'W',42,locked.salt,1,new byte[]{16})));
+    Assert.assertFalse(locked.authenticated);
+    locked.receive(new Ble.Message(1,Protocol.seal(locked.kw,(byte)'W',42,locked.salt,1,new byte[]{16})));
+    Assert.assertTrue(locked.authenticated);
+    locked.receive(new Ble.Message(1,automatic));
+    Assert.assertFalse(locked.authenticated);Assert.assertNull(locked.salt);Assert.assertEquals(0,BridgeService.watchSeen);
+    locked.reset();BridgeService.status="Мост выключен";
+    main.selectTab(3);byText(root,"Поддержать проект").performClick();
+    Assert.assertEquals("https://www.donationalerts.com/r/tmmorn",org.robolectric.Shadows.shadowOf(main).getNextStartedActivity().getDataString());
+    byText(root,"Канал в Telegram").performClick();
+    Assert.assertEquals("https://t.me/tmmornc",org.robolectric.Shadows.shadowOf(main).getNextStartedActivity().getDataString());
     main.dictionary();
     android.app.AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
     dialog.getButton(-1).performClick();
     Assert.assertEquals(Extras.RULES,main.getSharedPreferences("bridge",0).getString("rules",""));
-    main.selectTab(0);shot(main,"small",320,640);BridgeService.running=true;BridgeService.ready=true;BridgeService.status="3/3 · BLE готов. Открой CmfGram на часах";main.refreshState();shot(main,"ready",392,800);java.util.List<ChatProvider.Peer> peers=new java.util.ArrayList<>();
+    main.selectTab(0);BridgeService.clearWatchInfo();main.refreshState();shot(main,"small",320,640);BridgeService.running=true;BridgeService.ready=true;BridgeService.status="3/3 · BLE готов. Открой CmfGram на часах";main.refreshState();shot(main,"ready",392,800);
+    Assert.assertEquals(View.VISIBLE,byText(root,"Проверить версию на часах").getVisibility());
+    service39.readWatchInfo((command,data)->{
+     Assert.assertEquals(0x90A0,command);
+     if((data[0]&255)==254)return new byte[]{0,26,0,0,0,4,2};
+     if(data[0]!=5)return new byte[]{0};
+     byte[] h=new byte[64];java.nio.ByteBuffer b=java.nio.ByteBuffer.wrap(h).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+     b.putInt(0,0x41325057);b.position(8);b.put("CmfGram".getBytes());b.putInt(32,5000);
+     b.putInt(52,Pairing.crc(h,0,52));byte[] res=new byte[65];System.arraycopy(h,0,res,1,64);return res;
+    });
+    main.refreshState();Assert.assertEquals("0.5.0",BridgeService.installedOnWatch());
+    Assert.assertNotNull(byText(root,"Обновить на часах"));shot(main,"upgrade",392,800);
+    BridgeService.clearWatchInfo();main.refreshState();
+    Assert.assertEquals("",BridgeService.installedOnWatch());
+    java.util.List<ChatProvider.Peer> peers=new java.util.ArrayList<>();
     StringBuilder face=new StringBuilder();for(int y=0;y<16;y++)for(int x=0;x<16;x++)face.append(y>=Math.min(6+Math.abs(x-5),8+Math.abs(x-12))?"244633":(x-10)*(x-10)+(y-4)*(y-4)<6?"ffca22":y>8?"4d9252":"6daaff");
     peers.add(new ChatProvider.Peer("0:5:7","Алексей",new org.json.JSONObject().put("face",face.toString()).put("unread",12)));
     peers.add(new ChatProvider.Peer("0:5:6","Избранное",new org.json.JSONObject()));
     org.robolectric.util.ReflectionHelpers.setStaticField(ChatProvider.class,"peers",peers);
     org.robolectric.util.ReflectionHelpers.setStaticField(ChatProvider.class,"last",android.os.SystemClock.elapsedRealtime()+1);
-    main.refreshState();main.selectTab(2);shot(main,"peers",392,800);
+    BridgeService.watchVersion="4.0.0";BridgeService.watchSeen=android.os.SystemClock.elapsedRealtime();BridgeService.status="Связь активна · чатов: 2";main.refreshState();main.selectTab(0);shot(main,"linked",392,800);
+    main.selectTab(2);shot(main,"peers",392,800);
+    main.star(peers.get(1));Assert.assertTrue(main.favorite(peers.get(1).id));shot(main,"starred",392,800);
+    main.star(peers.get(1));Assert.assertFalse(main.favorite(peers.get(1).id));
+    main.star(peers.get(0));shot(main,"pinned",392,800);
     main.peerEditor(peers.get(0));
     org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick();
     Assert.assertTrue(main.getSharedPreferences("bridge",0).contains("quick.0:5:7.0"));
     Assert.assertFalse(main.getSharedPreferences("bridge",0).contains("quick.0:5:6.0"));
+    BridgeService.running=false;
+    BridgeService svc=Robolectric.buildService(BridgeService.class).create().get();
+    java.util.List<byte[]> packets=new java.util.ArrayList<>();
+    BridgeService.Session session=svc.new Session((slot,b)->packets.add(b),BridgeService.getCode(svc));
+    session.authenticated=true;session.slot=1;session.epoch=4;session.salt=new byte[8];session.list();
+    Assert.assertEquals("0:5:7",session.map.get(0).peer.id);
+    Assert.assertEquals(1,session.power);
+    int cid=session.map.get(0).id;
+    int[] seq=new int[]{0};
+    class Driver{
+     void send(byte[] msg)throws Exception{
+      session.receive(new Ble.Message(1,Protocol.seal(session.kw,(byte)'W',4,session.salt,++seq[0],msg)));
+     }
+     byte[] last()throws Exception{
+      return Protocol.open(session.kp,(byte)'P',4,session.salt,0,packets.get(packets.size()-1));
+     }
+     java.nio.ByteBuffer action(int kind,int index,int id){
+      return WatchInstall.buf(10).put((byte)kind).putInt(cid).put((byte)index).putInt(id);
+     }
+    }
+    Driver driver=new Driver();
+    SharedPreferences cfg=main.getSharedPreferences("bridge",0);
+    cfg.edit().putString("tint25","#00FF00").putInt("revision26",8).putInt("font25",2).apply();
+    session.config();
+    byte[] echo=new byte[11];echo[0]=0x6d;echo[1]=26;
+    System.arraycopy(session.style,1,echo,2,9);
+    Assert.assertEquals(2,echo[8]);Assert.assertEquals(224,echo[6]&255);
+    driver.send(echo);Assert.assertEquals(8,BridgeService.applied);
+    cfg.edit().putInt("revision26",9).putInt("font25",1).apply();
+    session.config();driver.send(echo);Assert.assertEquals(-1,BridgeService.applied);
+    echo[8]=1;driver.send(echo);Assert.assertEquals(9,BridgeService.applied);
+
+    driver.send(WatchInstall.buf(8).put((byte)0x72).putInt(cid).put((byte)255).putShort((short)0).array());
+    Assert.assertEquals("read",session.job.op);
+    session.job.messages=new String[]{"68||i|14:45 Собеседник - Привет","67||e|14:44 Я - Тест | 23"};
+    session.job.done=session.job.ok=true;session.tick();
+    Assert.assertEquals(0x72,driver.last()[0]);
+    driver.send(driver.action(0x77,0,68).array());
+    Assert.assertEquals(0x4f,driver.last()[0]);Assert.assertNull(session.job);
+    driver.send(driver.action(0x77,1,69).array());
+    Assert.assertEquals(0x4f,driver.last()[0]);Assert.assertNull(session.job);
+    driver.send(driver.action(0x74,1,67).array());
+    byte[] initial=driver.last();Assert.assertEquals(0x75,initial[0]);
+    Assert.assertEquals("Тест | 23",new String(initial,5,initial.length-5,"UTF-8"));
+    String modified=new String(new char[117]).replace('\0','Ю');
+    byte[] msg=modified.getBytes("UTF-8");
+    for(int i=0;i<3;i++)driver.send(WatchInstall.buf(89).put((byte)0x76).putInt(cid).put((byte)i).put((byte)3).put(msg,i*78,78).putInt(67).array());
+    Assert.assertEquals("edit",session.job.op);Assert.assertEquals(67,session.job.reply);Assert.assertEquals(modified,session.job.text);
+    session.job.done=true;session.tick();
+    Assert.assertArrayEquals(new byte[]{0x78,1},driver.last());
+    driver.send(driver.action(0x77,1,67).array());
+    Assert.assertEquals("delete",session.job.op);Assert.assertEquals(67,session.job.reply);
+    session.job.done=session.job.ok=true;session.tick();
+    Assert.assertArrayEquals(new byte[]{0x78,0},driver.last());Assert.assertNull(session.history);
+    driver.send(driver.action(0x77,1,67).array());
+    Assert.assertEquals(0x4f,driver.last()[0]);Assert.assertNull(session.job);
+    driver.send(WatchInstall.buf(5).put((byte)0x79).putInt(session.map.get(0).id).array());
+    Assert.assertFalse(main.favorite("0:5:7"));
+    driver.send(WatchInstall.buf(5).put((byte)0x79).putInt(session.map.get(1).id).array());
+    Assert.assertEquals("0:5:6",session.map.get(0).peer.id);
+    Assert.assertTrue(main.favorite("0:5:6"));
     ChatProvider.clear();main.refreshState();
-    BridgeService.running=false;BridgeService.ready=false;
+    BridgeService.running=false;BridgeService.ready=false;BridgeService.status="Мост выключен";
+    main.refreshState();main.selectTab(0);
+    settings.edit().putBoolean(Updates.AUTO,true).apply();
+    Assert.assertEquals("4.0.0",Updates.installed(main));
+    Assert.assertEquals("Сборка 26",Updates.buildLabel(main));
+    Assert.assertNotNull(byText(root,"Сборка 26"));
+    android.widget.LinearLayout banner=org.robolectric.util.ReflectionHelpers.getField(main,"releaseBanner");
+    Assert.assertEquals(View.GONE,banner.getVisibility());
+    ReleaseInfo stable=ReleaseInfo.parse("v4.0.1","## Что нового\n- Улучшена диктовка\n- Ускорено открытие чатов",false);
+    ReleaseInfo preview=ReleaseInfo.parse("v4.1.0-beta.1","Тестовый выпуск",true);
+    Updates.store(settings,new ReleaseInfo[]{stable,preview},"test",System.currentTimeMillis());
+    main.refreshUpdates();
+    Assert.assertEquals("v4.0.1",Updates.current(main).tag);
+    Assert.assertEquals(View.VISIBLE,banner.getVisibility());
+    android.app.NotificationManager alerts=main.getSystemService(android.app.NotificationManager.class);
+    org.robolectric.Shadows.shadowOf(RuntimeEnvironment.getApplication()).grantPermissions("android.permission.POST_NOTIFICATIONS");
+    Updates.notifyOnce(main);
+    Assert.assertEquals("v4.0.1",settings.getString("sent",""));
+    Assert.assertEquals(1,alerts.getActiveNotifications().length);
+    Assert.assertEquals("Доступна CmfGram 4.0.1",alerts.getActiveNotifications()[0].getNotification().extras.getString("android.title"));
+    alerts.cancel(Updates.NOTICE);
+    Updates.notifyOnce(main);
+    Assert.assertEquals(0,alerts.getActiveNotifications().length);
+    shot(main,"update",392,800);
+    shot(main,"update-narrow",320,640);
+    banner.performClick();shot(main,"settings",392,860);
+    Assert.assertEquals(View.GONE,banner.getVisibility());
+    Assert.assertEquals(3,(int)org.robolectric.util.ReflectionHelpers.getField(main,"selectedTab"));
+    main.selectTab(0);
+    Updates.later(main,stable);main.refreshUpdates();
+    Updates.notifyOnce(main);
+    Assert.assertEquals(0,alerts.getActiveNotifications().length);
+    Assert.assertEquals(View.GONE,banner.getVisibility());
+    settings.edit().putBoolean(Updates.BETA,true).apply();
+    main.refreshUpdates();
+    Assert.assertEquals(View.VISIBLE,banner.getVisibility());
+    Assert.assertEquals("v4.1.0-beta.1",Updates.current(main).tag);
+    settings.edit().putBoolean(Updates.BETA,false).putLong("until",1).apply();
+    Updates.notifyOnce(main);
+    Assert.assertEquals(1,alerts.getActiveNotifications().length);
+    settings.edit().putBoolean(Updates.NOTIFY,false).apply();
+    Updates.notifyOnce(main);Assert.assertEquals(0,alerts.getActiveNotifications().length);
+    settings.edit().putBoolean(Updates.NOTIFY,true).apply();
+    main.refreshUpdates();Assert.assertEquals(View.VISIBLE,banner.getVisibility());
+    Updates.store(settings,new ReleaseInfo[]{ReleaseInfo.parse("v0.3.8","",false),null},"test2",System.currentTimeMillis());
+    main.refreshUpdates();Assert.assertEquals(View.GONE,banner.getVisibility());
+    main.selectTab(3);shot(main,"no-update",392,800);
+    String summary=((android.widget.TextView)org.robolectric.util.ReflectionHelpers.getField(main,"updateStatus")).getText().toString();
+    Assert.assertTrue(summary.contains("0.3.8")&&summary.contains("более новая версия"));
+    settings.edit().putBoolean(Updates.AUTO,true).apply();
+    Updates.schedule(main);
+    android.app.job.JobScheduler jobs=main.getSystemService(android.app.job.JobScheduler.class);
+    Assert.assertEquals(Updates.PERIOD,jobs.getPendingJob(Updates.JOB).getIntervalMillis());
+    Assert.assertTrue(jobs.getPendingJob(Updates.JOB).isPersisted());
+    settings.edit().putBoolean(Updates.AUTO,false).apply();
+    Updates.schedule(main);
+    Assert.assertNull(jobs.getPendingJob(Updates.JOB));
+    Assert.assertEquals("https://fmc.tools/firmware",ReleaseInfo.FMC);
+    main.fmcGuide();
+    android.app.AlertDialog fmc=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+    Assert.assertTrue(fmc.isShowing());
+    android.view.View decor=fmc.getWindow().getDecorView();
+    int guideWidth=1000,height=1900;
+    decor.measure(View.MeasureSpec.makeMeasureSpec(guideWidth,1073741824),View.MeasureSpec.makeMeasureSpec(height,1073741824));
+    decor.layout(0,0,guideWidth,height);
+    Bitmap guide=Bitmap.createBitmap(guideWidth,height,Bitmap.Config.ARGB_8888);
+    decor.draw(new Canvas(guide));
+    try(FileOutputStream stream=new FileOutputStream("tests/out/fmc.png")){guide.compress(Bitmap.CompressFormat.PNG,100,stream);}
+    fmc.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+    Intent browser=org.robolectric.Shadows.shadowOf(main).getNextStartedActivity();
+    Assert.assertEquals(Intent.ACTION_VIEW,browser.getAction());
+    Assert.assertEquals("https://fmc.tools/firmware",browser.getDataString());
+    fmc.dismiss();
    }
  }
 }

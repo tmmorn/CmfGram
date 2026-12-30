@@ -9,3 +9,4 @@ This is an independent project. Neither exteraGram nor Telegram source code is b
 Vosk Android 0.3.75 and vosk-model-small-ru-0.22, Alpha Cephei, Apache 2.0.
 https://alphacephei.com/vosk/models
 Java Native Access 5.18.1, under Apache 2.0. https://github.com/java-native-access/jna
+TinyASR (TelegramMessenger, Apache 2.0) https://huggingface.co/TelegramMessenger/TinyASR · https://github.com/dkaraush/tinyasr
